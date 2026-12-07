@@ -10,7 +10,9 @@ vi.mock('@actions/exec', () => ({
   exec: execMock,
 }));
 
-const { regenerateAndVerify, withFilesRestored } = await import('../src/lockfile/verify.js');
+const { regenerateAndVerify, withFilesRestored, withFilesRestoredOnFailure } = await import(
+  '../src/lockfile/verify.js'
+);
 
 const reports: PrunerReport[] = [
   {
@@ -97,6 +99,30 @@ describe('withFilesRestored', () => {
 
     await expect(
       withFilesRestored([file], async () => {
+        await writeFile(file, 'changed');
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    expect(await readFile(file, 'utf8')).toBe("lockfileVersion: '9.0'\n");
+  });
+});
+
+describe('withFilesRestoredOnFailure', () => {
+  it('keeps the changes when the callback succeeds', async () => {
+    const cwd = await projectWithLockfile();
+    const file = path.join(cwd, 'pnpm-lock.yaml');
+
+    await withFilesRestoredOnFailure([file], () => writeFile(file, 'changed'));
+
+    expect(await readFile(file, 'utf8')).toBe('changed');
+  });
+
+  it('restores the files and rethrows when the callback throws', async () => {
+    const cwd = await projectWithLockfile();
+    const file = path.join(cwd, 'pnpm-lock.yaml');
+
+    await expect(
+      withFilesRestoredOnFailure([file], async () => {
         await writeFile(file, 'changed');
         throw new Error('boom');
       }),

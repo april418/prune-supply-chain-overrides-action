@@ -64223,10 +64223,10 @@ const ALL_PRUNERS = [
     'trustPolicyExclude',
     'onlyBuiltDependencies',
 ];
-function readActionInputs() {
-    const workingDirectory = core.getInput('working-directory') || '.';
-    const targetsInput = core.getInput('targets') || ALL_PRUNERS.join(',');
-    const targets = targetsInput
+const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
+/** Parse a comma-separated pruner list. An empty string selects every pruner. */
+function parseTargets(input) {
+    const targets = (input || ALL_PRUNERS.join(','))
         .split(',')
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
@@ -64235,10 +64235,20 @@ function readActionInputs() {
             throw new Error(`Unknown target "${t}". Valid: ${ALL_PRUNERS.join(', ')}`);
         }
     }
-    const packageManager = (core.getInput('package-manager') || 'auto');
+    return targets;
+}
+/** Parse a package manager hint. An empty string means auto-detection. */
+function parsePackageManager(input) {
+    const packageManager = input || 'auto';
     if (packageManager !== 'auto' && packageManager !== 'pnpm' && packageManager !== 'npm') {
         throw new Error(`Invalid package-manager "${packageManager}". Valid: auto, pnpm, npm`);
     }
+    return packageManager;
+}
+function readActionInputs() {
+    const workingDirectory = core.getInput('working-directory') || '.';
+    const targets = parseTargets(core.getInput('targets'));
+    const packageManager = parsePackageManager(core.getInput('package-manager'));
     const labels = (core.getInput('pr-labels') || '')
         .split(',')
         .map((s) => s.trim())
@@ -64247,7 +64257,7 @@ function readActionInputs() {
         workingDirectory,
         targets,
         packageManager,
-        registry: core.getInput('registry') || 'https://registry.npmjs.org',
+        registry: core.getInput('registry') || DEFAULT_REGISTRY,
         dryRun: core.getBooleanInput('dry-run'),
         createPr: core.getBooleanInput('create-pr'),
         prBranch: core.getInput('pr-branch') || 'chore/prune-supply-chain-overrides',
@@ -64300,6 +64310,23 @@ const consoleLogger = {
             console.log(`▲ ${label}`);
         }
     },
+};
+/** Logs everything, child process output included, to stderr. */
+const stderrLogger = {
+    debug: (m) => console.error(`[debug] ${m}`),
+    info: (m) => console.error(m),
+    warn: (m) => console.error(`[warn] ${m}`),
+    error: (m) => console.error(`[error] ${m}`),
+    group: async (label, fn) => {
+        console.error(`▼ ${label}`);
+        try {
+            return await fn();
+        }
+        finally {
+            console.error(`▲ ${label}`);
+        }
+    },
+    childOutput: process.stderr,
 };
 
 // EXTERNAL MODULE: ./node_modules/.pnpm/semver@7.6.3/node_modules/semver/index.js
@@ -65665,12 +65692,22 @@ async function regenerateLockfile(cwd, packageManager, logger) {
         return [];
     }
     const { command, args } = manager.resolveCommand;
-    const exitCode = await (0,exec.exec)(command, args, { cwd, ignoreReturnCode: true });
+    const streams = logger.childOutput
+        ? { outStream: logger.childOutput, errStream: logger.childOutput }
+        : {};
+    const exitCode = await (0,exec.exec)(command, args, { cwd, ignoreReturnCode: true, ...streams });
     if (exitCode !== 0) {
-        throw new Error(`${command} ${args.slice(0, 2).join(' ')} failed with exit code ${exitCode}. ` +
-            'The pruned files do not resolve, so no pull request was created.');
+        throw new LockfileRegenerationError(`${command} ${args.slice(0, 2).join(' ')} failed with exit code ${exitCode}. ` +
+            'The pruned files do not resolve.');
     }
     return manager.find(cwd);
+}
+/** The package manager could not resolve the pruned files. */
+class LockfileRegenerationError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'LockfileRegenerationError';
+    }
 }
 
 ;// CONCATENATED MODULE: ./src/lockfile/verify.ts
@@ -65691,7 +65728,8 @@ async function regenerateAndVerify(cwd, packageManager, reports, baseline, logge
         return regenerated;
     // The overrides pruner verified its removals before the other pruners'
     // edits were written, so re-check them against the lockfile actually
-    // produced. The resulting PR is made with GITHUB_TOKEN and gets no CI.
+    // produced. This is the last check: callers commit the lockfile as it is,
+    // and a PR opened with GITHUB_TOKEN gets no CI.
     const finalLockfile = await lockfileManager(packageManager).load(cwd);
     if (finalLockfile) {
         const removedOverrides = reports.flatMap((r) => (r.pruner === 'overrides' ? r.removed : []));
@@ -65707,14 +65745,34 @@ async function regenerateAndVerify(cwd, packageManager, reports, baseline, logge
  * whether `fn` succeeds or throws. Every path must exist when called.
  */
 async function withFilesRestored(filePaths, fn) {
-    const originals = await Promise.all(filePaths.map(async (p) => [p, await (0,promises_.readFile)(p, 'utf8')]));
+    const restore = await snapshot(filePaths);
     try {
         return await fn();
     }
     finally {
+        await restore();
+    }
+}
+/**
+ * Run `fn`; if it throws, write `filePaths` back to their contents from before
+ * the call and rethrow. Every path must exist when called.
+ */
+async function withFilesRestoredOnFailure(filePaths, fn) {
+    const restore = await snapshot(filePaths);
+    try {
+        return await fn();
+    }
+    catch (err) {
+        await restore();
+        throw err;
+    }
+}
+async function snapshot(filePaths) {
+    const originals = await Promise.all(filePaths.map(async (p) => [p, await (0,promises_.readFile)(p, 'utf8')]));
+    return async () => {
         // allSettled so one failed write neither skips the rest nor masks fn's error.
         await Promise.allSettled(originals.map(([p, content]) => (0,promises_.writeFile)(p, content, 'utf8')));
-    }
+    };
 }
 
 ;// CONCATENATED MODULE: ./src/util/format.ts
@@ -66049,6 +66107,149 @@ function hasLifecycleScript(manifest) {
     if (!manifest.scripts)
         return false;
     return LIFECYCLE_SCRIPTS.some((s) => Boolean(manifest.scripts?.[s]));
+}
+
+;// CONCATENATED MODULE: ./src/prune.ts
+
+
+
+
+
+
+
+
+
+
+
+
+const REGISTRY = {
+    minimumReleaseAgeExclude: minimumReleaseAgeExcludePruner,
+    trustPolicyExclude: trustPolicyExcludePruner,
+    overrides: overridesPruner,
+    onlyBuiltDependencies: onlyBuiltDependenciesPruner,
+};
+/**
+ * Run the pruners on the project in `inputs.workingDirectory` (resolved
+ * against `process.cwd()`), write the pruned files and regenerate the
+ * lockfile. With `dryRun`, every file is restored before returning. Throws
+ * when the project has no manifest, the registry is unreachable, the lockfile
+ * cannot be regenerated, or the regenerated lockfile does not hold the removed
+ * overrides; a throw after the files are written restores them first.
+ */
+async function prune(inputs, logger, hooks = {}) {
+    const cwd = external_node_path_default().resolve(process.cwd(), inputs.workingDirectory);
+    logger.info(`Working directory: ${cwd}`);
+    const packageManager = await detectPackageManager(cwd, inputs.packageManager);
+    logger.info(`Package manager: ${packageManager}`);
+    const workspace = await loadPnpmWorkspace(cwd);
+    const packageJson = await loadPackageJson(cwd);
+    const npmrc = await loadNpmrc(cwd);
+    const lockfile = await lockfileManager(packageManager).load(cwd);
+    if (!workspace && !packageJson) {
+        throw new Error(`No pnpm-workspace.yaml or package.json found in ${cwd}`);
+    }
+    if (!lockfile) {
+        logger.warn(`${lockfileManager(packageManager).name} is missing — the overrides pruner is skipped and the release-age and onlyBuiltDependencies pruners keep every entry.`);
+    }
+    const ctx = {
+        cwd,
+        packageManager,
+        registry: new NpmRegistry(inputs.registry, globalThis.fetch, readScopeRegistries(npmrc, workspace)),
+        workspace,
+        packageJson,
+        npmrc,
+        lockfile,
+        now: new Date(),
+        logger,
+    };
+    // The overrides pruner resolves the lockfile on top of the other pruners'
+    // removals, so it has to run after all of them.
+    const targets = [
+        ...inputs.targets.filter((t) => t !== 'overrides'),
+        ...inputs.targets.filter((t) => t === 'overrides'),
+    ];
+    const reports = [];
+    for (const targetName of targets) {
+        const pruner = REGISTRY[targetName];
+        if (!pruner)
+            continue;
+        const report = await logger.group(`Pruner: ${targetName}`, async () => {
+            const r = await pruner.run(ctx);
+            logReport(r, logger);
+            return r;
+        });
+        reports.push(report);
+    }
+    assertRegistryReachable(ctx.registry.stats(), logger);
+    const totalRemoved = reports.reduce((n, r) => n + r.removed.length, 0);
+    // Every file prune() may write: the pruned files and the lockfiles.
+    const writable = [
+        ctx.workspace?.filePath,
+        ctx.packageJson?.filePath,
+        ctx.npmrc?.filePath,
+        ...(ctx.lockfile?.filePaths ?? []),
+    ].filter((p) => p !== undefined);
+    const verify = () => logger.group('Regenerate lockfile', () => regenerateAndVerify(cwd, packageManager, reports, ctx.lockfile, logger));
+    if (inputs.dryRun) {
+        const changedFiles = await persistChanges(ctx, reports, true, logger);
+        const changed = changedFiles.length > 0 && totalRemoved > 0;
+        hooks.onPruned?.(reports, changed);
+        if (changed && ctx.lockfile) {
+            // dry-run must leave the tree untouched, so the pruned files exist only
+            // while the lockfile is regenerated and checked against them.
+            await withFilesRestored(writable, async () => {
+                await persistChanges(ctx, reports, false, logger);
+                await verify();
+            });
+        }
+        return { cwd, packageManager, reports, totalRemoved, changed, changedFiles };
+    }
+    // A caller may commit whatever is left in the tree, so a failure must not
+    // leave behind pruned files that the lockfile was never checked against.
+    return withFilesRestoredOnFailure(writable, async () => {
+        const changedFiles = await persistChanges(ctx, reports, false, logger);
+        const changed = changedFiles.length > 0 && totalRemoved > 0;
+        hooks.onPruned?.(reports, changed);
+        if (changed && ctx.lockfile) {
+            for (const regenerated of await verify()) {
+                if (!changedFiles.includes(regenerated))
+                    changedFiles.push(regenerated);
+            }
+        }
+        return { cwd, packageManager, reports, totalRemoved, changed, changedFiles };
+    });
+}
+async function persistChanges(ctx, reports, dryRun, logger) {
+    const changed = new Set();
+    for (const report of reports) {
+        for (const entry of report.removed)
+            changed.add(entry.file);
+    }
+    if (changed.size === 0)
+        return [];
+    if (dryRun) {
+        logger.info(`[dry-run] Would write ${changed.size} file(s): ${[...changed].join(', ')}`);
+        return [...changed];
+    }
+    if (ctx.workspace)
+        await savePnpmWorkspace(ctx.workspace);
+    if (ctx.packageJson)
+        await savePackageJson(ctx.packageJson);
+    if (ctx.npmrc)
+        await saveNpmrc(ctx.npmrc);
+    return [...changed];
+}
+function logReport(report, logger) {
+    if (report.removed.length === 0 && report.skipped.length === 0) {
+        logger.info('  no entries');
+        return;
+    }
+    for (const entry of report.removed) {
+        logger.info(`  remove ${entry.key}${entry.value ? ` (${entry.value})` : ''} — ${entry.reason}`);
+    }
+    for (const entry of report.skipped) {
+        logger.info(`  keep   ${entry.key} — ${entry.reason}`);
+    }
 }
 
 // EXTERNAL MODULE: ./node_modules/.pnpm/@actions+github@6.0.0/node_modules/@actions/github/lib/github.js
@@ -66466,95 +66667,25 @@ async function resolveDefaultBranch(token, cwd, logger) {
 
 
 
-
-
-
-
-
-
-
-
-const REGISTRY = {
-    minimumReleaseAgeExclude: minimumReleaseAgeExcludePruner,
-    trustPolicyExclude: trustPolicyExcludePruner,
-    overrides: overridesPruner,
-    onlyBuiltDependencies: onlyBuiltDependenciesPruner,
-};
 async function run() {
     const inputs = readActionInputs();
     const logger = actionsLogger;
-    const cwd = external_node_path_default().resolve(process.cwd(), inputs.workingDirectory);
-    logger.info(`Working directory: ${cwd}`);
-    const packageManager = await detectPackageManager(cwd, inputs.packageManager);
-    logger.info(`Package manager: ${packageManager}`);
-    const workspace = await loadPnpmWorkspace(cwd);
-    const packageJson = await loadPackageJson(cwd);
-    const npmrc = await loadNpmrc(cwd);
-    const lockfile = await lockfileManager(packageManager).load(cwd);
-    if (!workspace && !packageJson) {
-        core.setFailed(`No pnpm-workspace.yaml or package.json found in ${cwd}`);
-        return;
-    }
-    if (!lockfile) {
-        logger.warn(`${lockfileManager(packageManager).name} is missing — the overrides pruner is skipped and the release-age and onlyBuiltDependencies pruners keep every entry.`);
-    }
-    const ctx = {
-        cwd,
-        packageManager,
-        registry: new NpmRegistry(inputs.registry, globalThis.fetch, readScopeRegistries(npmrc, workspace)),
-        workspace,
-        packageJson,
-        npmrc,
-        lockfile,
-        now: new Date(),
-        logger,
-    };
-    // The overrides pruner resolves the lockfile on top of the other pruners'
-    // removals, so it has to run after all of them.
-    const targets = [
-        ...inputs.targets.filter((t) => t !== 'overrides'),
-        ...inputs.targets.filter((t) => t === 'overrides'),
-    ];
-    const reports = [];
-    for (const targetName of targets) {
-        const pruner = REGISTRY[targetName];
-        if (!pruner)
-            continue;
-        const report = await logger.group(`Pruner: ${targetName}`, async () => {
-            const r = await pruner.run(ctx);
-            logReport(r);
-            return r;
-        });
-        reports.push(report);
-    }
-    assertRegistryReachable(ctx.registry.stats(), logger);
-    const changedFiles = await persistChanges(ctx, reports, inputs.dryRun, logger);
-    const totalRemoved = summarizeRemovals(reports).length;
-    const changed = changedFiles.length > 0 && totalRemoved > 0;
-    core.setOutput('changed', changed ? 'true' : 'false');
-    core.setOutput('pruned', JSON.stringify(reports));
-    if (!changed) {
+    const result = await prune(inputs, logger, {
+        onPruned: (reports, changed) => {
+            core.setOutput('changed', changed ? 'true' : 'false');
+            core.setOutput('pruned', JSON.stringify(reports));
+        },
+    }).catch((err) => {
+        if (err instanceof LockfileRegenerationError) {
+            throw new Error(`${err.message} No pull request was created.`, { cause: err });
+        }
+        throw err;
+    });
+    if (!result.changed) {
         logger.info('No stale entries found. Nothing to commit.');
         return;
     }
-    if (ctx.lockfile) {
-        const verify = () => logger.group('Regenerate lockfile', () => regenerateAndVerify(cwd, packageManager, reports, ctx.lockfile, logger));
-        if (inputs.dryRun) {
-            // dry-run must leave the tree untouched, so the pruned files exist only
-            // while the lockfile is regenerated and checked against them.
-            const touched = [ctx.workspace?.filePath, ctx.packageJson?.filePath, ctx.npmrc?.filePath];
-            await withFilesRestored([...ctx.lockfile.filePaths, ...touched.filter((p) => p !== undefined)], async () => {
-                await persistChanges(ctx, reports, false, logger);
-                await verify();
-            });
-        }
-        else {
-            for (const regenerated of await verify()) {
-                if (!changedFiles.includes(regenerated))
-                    changedFiles.push(regenerated);
-            }
-        }
-    }
+    const { cwd, reports, totalRemoved, changedFiles } = result;
     await writeSummary(reports);
     if (inputs.dryRun) {
         logger.info(`[dry-run] ${totalRemoved} entries would be removed across ${changedFiles.length} file(s).`);
@@ -66583,38 +66714,6 @@ async function run() {
     });
     core.setOutput('pr-number', String(pr.number));
     core.setOutput('pr-url', pr.url);
-}
-async function persistChanges(ctx, reports, dryRun, logger) {
-    const changed = new Set();
-    for (const report of reports) {
-        for (const entry of report.removed)
-            changed.add(entry.file);
-    }
-    if (changed.size === 0)
-        return [];
-    if (dryRun) {
-        logger.info(`[dry-run] Would write ${changed.size} file(s): ${[...changed].join(', ')}`);
-        return [...changed];
-    }
-    if (ctx.workspace)
-        await savePnpmWorkspace(ctx.workspace);
-    if (ctx.packageJson)
-        await savePackageJson(ctx.packageJson);
-    if (ctx.npmrc)
-        await saveNpmrc(ctx.npmrc);
-    return [...changed];
-}
-function logReport(report) {
-    if (report.removed.length === 0 && report.skipped.length === 0) {
-        core.info('  no entries');
-        return;
-    }
-    for (const entry of report.removed) {
-        core.info(`  remove ${entry.key}${entry.value ? ` (${entry.value})` : ''} — ${entry.reason}`);
-    }
-    for (const entry of report.skipped) {
-        core.info(`  keep   ${entry.key} — ${entry.reason}`);
-    }
 }
 async function writeSummary(reports) {
     if (!process.env.GITHUB_STEP_SUMMARY)

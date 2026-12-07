@@ -315,7 +315,9 @@ redundant while the other is in place, but removing both is not safe.
 
 After all pruners run, the regenerated `pnpm-lock.yaml` is checked against
 every removed override once more, and the action fails instead of opening a
-pull request if any of them no longer holds. With `dry-run: true` the same
+pull request if any of them no longer holds. When the check or the
+regeneration fails, the pruned files and the lockfile are written back to their
+contents from before the run. With `dry-run: true` the same
 regeneration and check run against the pruned files, which are then restored
 together with `pnpm-lock.yaml`, so a dry run fails exactly when a real run
 would.
@@ -342,6 +344,52 @@ inspect its `scripts` field.
 
 - run: echo '${{ steps.prune.outputs.pruned }}' | jq
 ```
+
+## Command-line usage
+
+The same pruners also run as a command outside GitHub Actions, for example as
+a step in another automation that already has the repository checked out and
+commits the result itself. The command only rewrites the working tree: it
+prunes the files, regenerates the lockfile and verifies it as the action does,
+but never commits, pushes, or opens a pull request, and needs no GitHub token.
+
+The package is not published to the npm registry. Run the bundle committed
+under `dist/cli` from a clone, or install the package from its git URL, which
+puts it on `PATH` as `prune-supply-chain-overrides`. Pin a tag or commit that
+contains the CLI.
+
+```sh
+# From a clone
+git clone https://github.com/april418/prune-supply-chain-overrides-action.git
+node prune-supply-chain-overrides-action/dist/cli/index.js --dry-run
+
+# Installed from the git URL
+npm install --global 'git+https://github.com/april418/prune-supply-chain-overrides-action.git#<tag or commit>'
+prune-supply-chain-overrides --dry-run
+```
+
+It needs Node.js `>=24.22.3 <25` (the package's `engines`), and `pnpm` or `npm`
+on `PATH`, whichever the project uses: the command runs it to simulate removed
+overrides and to regenerate the lockfile.
+
+| Option | Default | Action input |
+| --- | --- | --- |
+| `-C`, `--working-directory <dir>` | current directory | `working-directory` |
+| `--targets <list>` | all four pruners | `targets` |
+| `--package-manager <auto\|pnpm\|npm>` | `auto` | `package-manager` |
+| `--registry <url>` | `https://registry.npmjs.org` | `registry` |
+| `--dry-run` | off | `dry-run` |
+| `-h`, `--help` | | |
+
+stdout carries only the result: one line per removed entry
+(`<pruner>: <key> (<value>) in <file> — <reason>`) under a `Removed N entries:`
+line and the updated files, or `No stale entries found.`. Progress and the
+output of `pnpm` / `npm` go to stderr. The exit code is `0` whether or not
+anything was removed, `1` when pruning fails (for example when the lockfile
+cannot be regenerated, the regenerated lockfile breaks a removed override, or
+every registry request fails), and `2` on invalid arguments. A failure leaves
+the files as they were before the run: the pruned files and the lockfile are
+written back.
 
 ## Limitations
 

@@ -8,8 +8,11 @@
   "engines": {
     "node": ">=24.22.3 <25"
   },
+  "bin": {
+    "prune-supply-chain-overrides": "dist/cli/index.js"
+  },
   "scripts": {
-    "build": "ncc build src/index.ts -o dist --source-map --license licenses.txt",
+    "build": "ncc build src/index.ts -o dist --source-map --license licenses.txt && ncc build src/cli.ts -o dist/cli --source-map --license licenses.txt",
     "postbuild": "node scripts/postbuild.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -24,7 +24,8 @@ export async function regenerateAndVerify(
   if (regenerated.length === 0) return regenerated;
   // The overrides pruner verified its removals before the other pruners'
   // edits were written, so re-check them against the lockfile actually
-  // produced. The resulting PR is made with GITHUB_TOKEN and gets no CI.
+  // produced. This is the last check: callers commit the lockfile as it is,
+  // and a PR opened with GITHUB_TOKEN gets no CI.
   const finalLockfile = await lockfileManager(packageManager).load(cwd);
   if (finalLockfile) {
     const removedOverrides = reports.flatMap((r) => (r.pruner === 'overrides' ? r.removed : []));
@@ -46,13 +47,37 @@ export async function withFilesRestored<T>(
   filePaths: readonly string[],
   fn: () => Promise<T>,
 ): Promise<T> {
-  const originals = await Promise.all(
-    filePaths.map(async (p) => [p, await readFile(p, 'utf8')] as const),
-  );
+  const restore = await snapshot(filePaths);
   try {
     return await fn();
   } finally {
+    await restore();
+  }
+}
+
+/**
+ * Run `fn`; if it throws, write `filePaths` back to their contents from before
+ * the call and rethrow. Every path must exist when called.
+ */
+export async function withFilesRestoredOnFailure<T>(
+  filePaths: readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  const restore = await snapshot(filePaths);
+  try {
+    return await fn();
+  } catch (err) {
+    await restore();
+    throw err;
+  }
+}
+
+async function snapshot(filePaths: readonly string[]): Promise<() => Promise<void>> {
+  const originals = await Promise.all(
+    filePaths.map(async (p) => [p, await readFile(p, 'utf8')] as const),
+  );
+  return async () => {
     // allSettled so one failed write neither skips the rest nor masks fn's error.
     await Promise.allSettled(originals.map(([p, content]) => writeFile(p, content, 'utf8')));
-  }
+  };
 }

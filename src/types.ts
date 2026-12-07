@@ -26,12 +26,16 @@ export interface PrunerReport {
   skipped: Array<{ key: string; reason: string }>;
 }
 
-export interface ActionInputs {
+/** Inputs shared by the GitHub Action and the CLI. */
+export interface PruneInputs {
   workingDirectory: string;
   targets: PrunerName[];
   packageManager: PackageManager | 'auto';
   registry: string;
   dryRun: boolean;
+}
+
+export interface ActionInputs extends PruneInputs {
   createPr: boolean;
   prBranch: string;
   prTitle: string;

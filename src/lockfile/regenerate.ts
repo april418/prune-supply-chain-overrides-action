@@ -25,12 +25,23 @@ export async function regenerateLockfile(
     return [];
   }
   const { command, args } = manager.resolveCommand;
-  const exitCode = await exec(command, args, { cwd, ignoreReturnCode: true });
+  const streams = logger.childOutput
+    ? { outStream: logger.childOutput, errStream: logger.childOutput }
+    : {};
+  const exitCode = await exec(command, args, { cwd, ignoreReturnCode: true, ...streams });
   if (exitCode !== 0) {
-    throw new Error(
+    throw new LockfileRegenerationError(
       `${command} ${args.slice(0, 2).join(' ')} failed with exit code ${exitCode}. ` +
-        'The pruned files do not resolve, so no pull request was created.',
+        'The pruned files do not resolve.',
     );
   }
   return manager.find(cwd);
+}
+
+/** The package manager could not resolve the pruned files. */
+export class LockfileRegenerationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LockfileRegenerationError';
+  }
 }
