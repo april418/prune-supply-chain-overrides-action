@@ -6,7 +6,11 @@ import { loadPnpmWorkspace, savePnpmWorkspace } from './files/pnpm-workspace.js'
 import { loadPackageJson, savePackageJson } from './files/package-json.js';
 import { loadNpmrc, saveNpmrc } from './files/npmrc.js';
 import { lockfileManager } from './lockfile/manager.js';
-import { regenerateAndVerify, withFilesRestored } from './lockfile/verify.js';
+import {
+  regenerateAndVerify,
+  withFilesRestored,
+  withFilesRestoredOnFailure,
+} from './lockfile/verify.js';
 import { minimumReleaseAgeExcludePruner, trustPolicyExcludePruner } from './pruners/age-based.js';
 import { overridesPruner } from './pruners/overrides.js';
 import { onlyBuiltDependenciesPruner } from './pruners/only-built-dependencies.js';
@@ -38,8 +42,11 @@ export interface PruneResult {
 
 export interface PruneHooks {
   /**
-   * Called once the pruners have run and the pruned files are written, before
-   * the lockfile is regenerated. A regeneration failure still throws after it.
+   * Called once the pruners have run, whether or not anything changed: after
+   * the pruned files are written (in dry-run, before they are written for the
+   * check) and before the lockfile is regenerated. It has been called by the
+   * time regeneration or its check throws, although prune() then restores the
+   * files.
    */
   onPruned?(reports: readonly PrunerReport[], changed: boolean): void;
 }
@@ -48,8 +55,9 @@ export interface PruneHooks {
  * Run the pruners on the project in `inputs.workingDirectory` (resolved
  * against `process.cwd()`), write the pruned files and regenerate the
  * lockfile. With `dryRun`, every file is restored before returning. Throws
- * when the project has no manifest, the registry is unreachable, or the
- * regenerated lockfile does not hold the removed overrides.
+ * when the project has no manifest, the registry is unreachable, the lockfile
+ * cannot be regenerated, or the regenerated lockfile does not hold the removed
+ * overrides; a throw after the files are written restores them first.
  */
 export async function prune(
   inputs: PruneInputs,
@@ -111,40 +119,47 @@ export async function prune(
   }
   assertRegistryReachable(ctx.registry.stats(), logger);
 
-  const changedFiles = await persistChanges(ctx, reports, inputs.dryRun, logger);
   const totalRemoved = reports.reduce((n, r) => n + r.removed.length, 0);
-  const changed = changedFiles.length > 0 && totalRemoved > 0;
-  hooks.onPruned?.(reports, changed);
-  const result = { cwd, packageManager, reports, totalRemoved, changed, changedFiles };
+  // Every file prune() may write: the pruned files and the lockfiles.
+  const writable = [
+    ctx.workspace?.filePath,
+    ctx.packageJson?.filePath,
+    ctx.npmrc?.filePath,
+    ...(ctx.lockfile?.filePaths ?? []),
+  ].filter((p): p is string => p !== undefined);
+  const verify = () =>
+    logger.group('Regenerate lockfile', () =>
+      regenerateAndVerify(cwd, packageManager, reports, ctx.lockfile, logger),
+    );
 
-  if (!changed) {
-    logger.info('No stale entries found. Nothing to commit.');
-    return result;
-  }
-
-  if (ctx.lockfile) {
-    const verify = () =>
-      logger.group('Regenerate lockfile', () =>
-        regenerateAndVerify(cwd, packageManager, reports, ctx.lockfile, logger),
-      );
-    if (inputs.dryRun) {
+  if (inputs.dryRun) {
+    const changedFiles = await persistChanges(ctx, reports, true, logger);
+    const changed = changedFiles.length > 0 && totalRemoved > 0;
+    hooks.onPruned?.(reports, changed);
+    if (changed && ctx.lockfile) {
       // dry-run must leave the tree untouched, so the pruned files exist only
       // while the lockfile is regenerated and checked against them.
-      const touched = [ctx.workspace?.filePath, ctx.packageJson?.filePath, ctx.npmrc?.filePath];
-      await withFilesRestored(
-        [...ctx.lockfile.filePaths, ...touched.filter((p): p is string => p !== undefined)],
-        async () => {
-          await persistChanges(ctx, reports, false, logger);
-          await verify();
-        },
-      );
-    } else {
+      await withFilesRestored(writable, async () => {
+        await persistChanges(ctx, reports, false, logger);
+        await verify();
+      });
+    }
+    return { cwd, packageManager, reports, totalRemoved, changed, changedFiles };
+  }
+
+  // A caller may commit whatever is left in the tree, so a failure must not
+  // leave behind pruned files that the lockfile was never checked against.
+  return withFilesRestoredOnFailure(writable, async () => {
+    const changedFiles = await persistChanges(ctx, reports, false, logger);
+    const changed = changedFiles.length > 0 && totalRemoved > 0;
+    hooks.onPruned?.(reports, changed);
+    if (changed && ctx.lockfile) {
       for (const regenerated of await verify()) {
         if (!changedFiles.includes(regenerated)) changedFiles.push(regenerated);
       }
     }
-  }
-  return result;
+    return { cwd, packageManager, reports, totalRemoved, changed, changedFiles };
+  });
 }
 
 async function persistChanges(

@@ -242,12 +242,59 @@ describe('runCli against a project', () => {
     expect(io.stdout[2]).toBe('Would update: pnpm-workspace.yaml');
   });
 
-  it('exits 1 when the lockfile cannot be regenerated', async () => {
-    execMock.mockResolvedValue(1);
+  it('restores the files and exits 1 when the lockfile cannot be regenerated', async () => {
+    const lockfile = await readFile(path.join(dir, 'pnpm-lock.yaml'), 'utf8');
+    execMock.mockImplementation(async (_cmd: string, _args: string[], opts: { cwd: string }) => {
+      await writeFile(path.join(opts.cwd, 'pnpm-lock.yaml'), 'half written');
+      return 1;
+    });
     const io = capture();
     const code = await runCli(['-C', dir, '--targets', 'minimumReleaseAgeExclude'], io.deps);
 
     expect(code).toBe(1);
-    expect(io.stderr[0]).toContain('failed with exit code 1');
+    expect(io.stderr[0]).toContain('failed with exit code 1. The pruned files do not resolve.');
+    expect(io.stdout).toEqual([]);
+    expect(await readFile(path.join(dir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceYaml);
+    expect(await readFile(path.join(dir, 'pnpm-lock.yaml'), 'utf8')).toBe(lockfile);
+  });
+});
+
+describe('runCli when the regenerated lockfile breaks a removed override', () => {
+  const workspaceYaml = "overrides:\n  tmp@<0.2.6: '>=0.2.6'\n";
+  const packageJson = '{"name":"app","private":true,"dependencies":{"tmp":"^0.2.0"}}\n';
+
+  function lockfileResolvingTmpTo(...versions: string[]): string {
+    return [
+      "lockfileVersion: '9.0'",
+      'packages:',
+      ...versions.flatMap((v) => [`  tmp@${v}:`, '    resolution: { integrity: sha512-x }']),
+      '',
+    ].join('\n');
+  }
+
+  it('restores the files and exits 1', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'prune-cli-test-'));
+    const lockfile = lockfileResolvingTmpTo('0.2.7');
+    await writeFile(path.join(dir, 'package.json'), packageJson);
+    await writeFile(path.join(dir, 'pnpm-workspace.yaml'), workspaceYaml);
+    await writeFile(path.join(dir, 'pnpm-lock.yaml'), lockfile);
+    execMock.mockReset();
+    // The overrides pruner resolves silently and sees the override hold; the
+    // final regeneration then brings back a version the override kept out.
+    execMock.mockImplementation(
+      async (_cmd: string, _args: string[], opts: { cwd: string; silent?: boolean }) => {
+        const versions = opts.silent ? ['0.2.7'] : ['0.0.33', '0.2.7'];
+        await writeFile(path.join(opts.cwd, 'pnpm-lock.yaml'), lockfileResolvingTmpTo(...versions));
+        return 0;
+      },
+    );
+    const io = capture();
+    const code = await runCli(['-C', dir, '--targets', 'overrides'], io.deps);
+
+    expect(io.stderr[0]).toContain('no longer satisfies removed overrides: tmp@<0.2.6');
+    expect(code).toBe(1);
+    expect(io.stdout).toEqual([]);
+    expect(await readFile(path.join(dir, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceYaml);
+    expect(await readFile(path.join(dir, 'pnpm-lock.yaml'), 'utf8')).toBe(lockfile);
   });
 });

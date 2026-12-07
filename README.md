@@ -315,7 +315,9 @@ redundant while the other is in place, but removing both is not safe.
 
 After all pruners run, the regenerated `pnpm-lock.yaml` is checked against
 every removed override once more, and the action fails instead of opening a
-pull request if any of them no longer holds. With `dry-run: true` the same
+pull request if any of them no longer holds. When the check or the
+regeneration fails, the pruned files and the lockfile are written back to their
+contents from before the run. With `dry-run: true` the same
 regeneration and check run against the pruned files, which are then restored
 together with `pnpm-lock.yaml`, so a dry run fails exactly when a real run
 would.
@@ -372,9 +374,10 @@ Progress is logged to stdout as in the action, followed by one line per removed
 entry (`<pruner>: <key> (<value>) in <file> — <reason>`) and the files updated,
 or `No stale entries found.`. The exit code is `0` whether or not anything was
 removed, `1` when pruning fails (for example when the lockfile cannot be
-regenerated or every registry request fails), and `2` on invalid arguments.
-On failure without `--dry-run`, files written before the failure are left as
-they are.
+regenerated, the regenerated lockfile breaks a removed override, or every
+registry request fails), and `2` on invalid arguments. A failure leaves the
+files as they were before the run: the pruned files and the lockfile are
+written back.
 
 ## Limitations
 

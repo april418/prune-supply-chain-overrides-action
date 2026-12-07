@@ -3,6 +3,7 @@ import * as core from '@actions/core';
 import { readActionInputs } from './config.js';
 import { actionsLogger } from './util/logger.js';
 import { prune } from './prune.js';
+import { LockfileRegenerationError } from './lockfile/regenerate.js';
 import type { PrunerReport } from './types.js';
 import { createPullRequest } from './github/pr.js';
 import { resolveDefaultBranch } from './github/default-branch.js';
@@ -16,8 +17,16 @@ export async function run(): Promise<void> {
       core.setOutput('changed', changed ? 'true' : 'false');
       core.setOutput('pruned', JSON.stringify(reports));
     },
+  }).catch((err: unknown) => {
+    if (err instanceof LockfileRegenerationError) {
+      throw new Error(`${err.message} No pull request was created.`, { cause: err });
+    }
+    throw err;
   });
-  if (!result.changed) return;
+  if (!result.changed) {
+    logger.info('No stale entries found. Nothing to commit.');
+    return;
+  }
 
   const { cwd, reports, totalRemoved, changedFiles } = result;
   await writeSummary(reports);
