@@ -353,13 +353,24 @@ commits the result itself. The command only rewrites the working tree: it
 prunes the files, regenerates the lockfile and verifies it as the action does,
 but never commits, pushes, or opens a pull request, and needs no GitHub token.
 
+The package is not published to the npm registry. Run the bundle committed
+under `dist/cli` from a clone, or install the package from its git URL, which
+puts it on `PATH` as `prune-supply-chain-overrides`. Pin a tag or commit that
+contains the CLI.
+
 ```sh
-# From a checkout of this repository (the bundle is committed under dist/cli).
-node /path/to/prune-supply-chain-overrides-action/dist/cli/index.js --dry-run
+# From a clone
+git clone https://github.com/april418/prune-supply-chain-overrides-action.git
+node prune-supply-chain-overrides-action/dist/cli/index.js --dry-run
+
+# Installed from the git URL
+npm install --global 'git+https://github.com/april418/prune-supply-chain-overrides-action.git#<tag or commit>'
+prune-supply-chain-overrides --dry-run
 ```
 
-The package declares the bundle as the `prune-supply-chain-overrides` bin, so
-an installed copy runs as `prune-supply-chain-overrides`.
+It needs Node.js `>=24.22.3 <25` (the package's `engines`), and `pnpm` or `npm`
+on `PATH`, whichever the project uses: the command runs it to simulate removed
+overrides and to regenerate the lockfile.
 
 | Option | Default | Action input |
 | --- | --- | --- |
