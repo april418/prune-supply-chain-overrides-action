@@ -343,6 +343,39 @@ inspect its `scripts` field.
 - run: echo '${{ steps.prune.outputs.pruned }}' | jq
 ```
 
+## Command-line usage
+
+The same pruners also run as a command outside GitHub Actions, for example as
+a step in another automation that already has the repository checked out and
+commits the result itself. The command only rewrites the working tree: it
+prunes the files, regenerates the lockfile and verifies it as the action does,
+but never commits, pushes, or opens a pull request, and needs no GitHub token.
+
+```sh
+# From a checkout of this repository (the bundle is committed under dist/cli).
+node /path/to/prune-supply-chain-overrides-action/dist/cli/index.js --dry-run
+```
+
+The package declares the bundle as the `prune-supply-chain-overrides` bin, so
+an installed copy runs as `prune-supply-chain-overrides`.
+
+| Option | Default | Action input |
+| --- | --- | --- |
+| `-C`, `--working-directory <dir>` | current directory | `working-directory` |
+| `--targets <list>` | all four pruners | `targets` |
+| `--package-manager <auto\|pnpm\|npm>` | `auto` | `package-manager` |
+| `--registry <url>` | `https://registry.npmjs.org` | `registry` |
+| `--dry-run` | off | `dry-run` |
+| `-h`, `--help` | | |
+
+Progress is logged to stdout as in the action, followed by one line per removed
+entry (`<pruner>: <key> (<value>) in <file> — <reason>`) and the files updated,
+or `No stale entries found.`. The exit code is `0` whether or not anything was
+removed, `1` when pruning fails (for example when the lockfile cannot be
+regenerated or every registry request fails), and `2` on invalid arguments.
+On failure without `--dry-run`, files written before the failure are left as
+they are.
+
 ## Limitations
 
 - For npm projects only the `overrides` pruner applies (npm has no
