@@ -3,17 +3,18 @@ import path from 'node:path';
 import * as core from '@actions/core';
 import type { ActionInputs, PackageManager, PrunerName } from './types.js';
 
-const ALL_PRUNERS: readonly PrunerName[] = [
+export const ALL_PRUNERS: readonly PrunerName[] = [
   'minimumReleaseAgeExclude',
   'overrides',
   'trustPolicyExclude',
   'onlyBuiltDependencies',
 ] as const;
 
-export function readActionInputs(): ActionInputs {
-  const workingDirectory = core.getInput('working-directory') || '.';
-  const targetsInput = core.getInput('targets') || ALL_PRUNERS.join(',');
-  const targets = targetsInput
+export const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
+
+/** Parse a comma-separated pruner list. An empty string selects every pruner. */
+export function parseTargets(input: string): PrunerName[] {
+  const targets = (input || ALL_PRUNERS.join(','))
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0) as PrunerName[];
@@ -22,10 +23,22 @@ export function readActionInputs(): ActionInputs {
       throw new Error(`Unknown target "${t}". Valid: ${ALL_PRUNERS.join(', ')}`);
     }
   }
-  const packageManager = (core.getInput('package-manager') || 'auto') as PackageManager | 'auto';
+  return targets;
+}
+
+/** Parse a package manager hint. An empty string means auto-detection. */
+export function parsePackageManager(input: string): PackageManager | 'auto' {
+  const packageManager = input || 'auto';
   if (packageManager !== 'auto' && packageManager !== 'pnpm' && packageManager !== 'npm') {
     throw new Error(`Invalid package-manager "${packageManager}". Valid: auto, pnpm, npm`);
   }
+  return packageManager;
+}
+
+export function readActionInputs(): ActionInputs {
+  const workingDirectory = core.getInput('working-directory') || '.';
+  const targets = parseTargets(core.getInput('targets'));
+  const packageManager = parsePackageManager(core.getInput('package-manager'));
   const labels = (core.getInput('pr-labels') || '')
     .split(',')
     .map((s) => s.trim())
@@ -34,7 +47,7 @@ export function readActionInputs(): ActionInputs {
     workingDirectory,
     targets,
     packageManager,
-    registry: core.getInput('registry') || 'https://registry.npmjs.org',
+    registry: core.getInput('registry') || DEFAULT_REGISTRY,
     dryRun: core.getBooleanInput('dry-run'),
     createPr: core.getBooleanInput('create-pr'),
     prBranch: core.getInput('pr-branch') || 'chore/prune-supply-chain-overrides',
