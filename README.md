@@ -370,13 +370,14 @@ an installed copy runs as `prune-supply-chain-overrides`.
 | `--dry-run` | off | `dry-run` |
 | `-h`, `--help` | | |
 
-Progress is logged to stdout as in the action, followed by one line per removed
-entry (`<pruner>: <key> (<value>) in <file> — <reason>`) and the files updated,
-or `No stale entries found.`. The exit code is `0` whether or not anything was
-removed, `1` when pruning fails (for example when the lockfile cannot be
-regenerated, the regenerated lockfile breaks a removed override, or every
-registry request fails), and `2` on invalid arguments. A failure leaves the
-files as they were before the run: the pruned files and the lockfile are
+stdout carries only the result: one line per removed entry
+(`<pruner>: <key> (<value>) in <file> — <reason>`) under a `Removed N entries:`
+line and the updated files, or `No stale entries found.`. Progress and the
+output of `pnpm` / `npm` go to stderr. The exit code is `0` whether or not
+anything was removed, `1` when pruning fails (for example when the lockfile
+cannot be regenerated, the regenerated lockfile breaks a removed override, or
+every registry request fails), and `2` on invalid arguments. A failure leaves
+the files as they were before the run: the pruned files and the lockfile are
 written back.
 
 ## Limitations

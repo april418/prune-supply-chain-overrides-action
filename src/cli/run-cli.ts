@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { ALL_PRUNERS, DEFAULT_REGISTRY, parsePackageManager, parseTargets } from '../config.js';
 import { prune, type PruneResult } from '../prune.js';
 import type { PruneInputs } from '../types.js';
-import { consoleLogger, type Logger } from '../util/logger.js';
+import { stderrLogger, type Logger } from '../util/logger.js';
 
 export const BIN_NAME = 'prune-supply-chain-overrides';
 
@@ -26,7 +26,9 @@ Options:
       --dry-run                  Report what would be removed; leave every file as it was
   -h, --help                     Show this help
 
-Exits with 0 whether or not anything was removed, 1 when pruning fails and
+Prints the removed entries and the updated files to stdout; progress and the
+package manager's output go to stderr. Exits with 0 whether or not anything was
+removed, 1 when pruning fails (files written by then are restored) and
 ${USAGE_ERROR} on invalid arguments.`;
 
 export class CliUsageError extends Error {
@@ -100,7 +102,7 @@ export interface CliDeps {
 
 const defaultDeps: CliDeps = {
   prune,
-  logger: consoleLogger,
+  logger: stderrLogger,
   stdout: (line) => console.log(line),
   stderr: (line) => console.error(line),
 };

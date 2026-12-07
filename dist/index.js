@@ -64311,6 +64311,23 @@ const consoleLogger = {
         }
     },
 };
+/** Logs everything, child process output included, to stderr. */
+const stderrLogger = {
+    debug: (m) => console.error(`[debug] ${m}`),
+    info: (m) => console.error(m),
+    warn: (m) => console.error(`[warn] ${m}`),
+    error: (m) => console.error(`[error] ${m}`),
+    group: async (label, fn) => {
+        console.error(`▼ ${label}`);
+        try {
+            return await fn();
+        }
+        finally {
+            console.error(`▲ ${label}`);
+        }
+    },
+    childOutput: process.stderr,
+};
 
 // EXTERNAL MODULE: ./node_modules/.pnpm/semver@7.6.3/node_modules/semver/index.js
 var semver = __nccwpck_require__(3360);
@@ -65675,7 +65692,10 @@ async function regenerateLockfile(cwd, packageManager, logger) {
         return [];
     }
     const { command, args } = manager.resolveCommand;
-    const exitCode = await (0,exec.exec)(command, args, { cwd, ignoreReturnCode: true });
+    const streams = logger.childOutput
+        ? { outStream: logger.childOutput, errStream: logger.childOutput }
+        : {};
+    const exitCode = await (0,exec.exec)(command, args, { cwd, ignoreReturnCode: true, ...streams });
     if (exitCode !== 0) {
         throw new LockfileRegenerationError(`${command} ${args.slice(0, 2).join(' ')} failed with exit code ${exitCode}. ` +
             'The pruned files do not resolve.');
