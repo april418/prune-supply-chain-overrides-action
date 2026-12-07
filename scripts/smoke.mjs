@@ -1,6 +1,6 @@
-// Run the bundled dist/index.js against throwaway pnpm and npm projects, with
-// the real npm registry and package managers, the way a consumer's workflow
-// would. Unit tests stub the network and the package managers, so they cannot
+// Run the bundled dist/index.js and dist/cli/index.js against throwaway pnpm
+// and npm projects, with the real npm registry and package managers, the way a
+// consumer would. Unit tests stub the network and the package managers, so they cannot
 // catch a dependency bundled into dist that breaks at runtime (e.g. undici
 // 8.11.0 breaking Node's fetch).
 //
@@ -13,6 +13,7 @@ import path from 'node:path';
 
 // SMOKE_DIST points at another build, e.g. to check the test catches a known-bad one.
 const distEntry = path.resolve(process.env.SMOKE_DIST ?? 'dist/index.js');
+const cliEntry = path.resolve(process.env.SMOKE_CLI ?? 'dist/cli/index.js');
 
 const scenarios = [
   {
@@ -108,6 +109,40 @@ function runScenario({ files, resolve, lockfile, removed: expectedRemoved, kept 
   }
   for (const [file, content] of Object.entries(snapshot())) {
     if (content !== before[file]) failures.push(`dry-run modified ${file}`);
+  }
+
+  failures.push(...runCliScenario(dir, expectedRemoved, snapshot, before));
+  return failures;
+}
+
+/**
+ * Run the CLI with --dry-run and then for real in `dir`. A lockfile that fails
+ * to regenerate makes the CLI exit non-zero, so only the exit code covers it.
+ */
+function runCliScenario(dir, expectedRemoved, snapshot, before) {
+  const failures = [];
+  const runCli = (args) =>
+    spawnSync(process.execPath, [cliEntry, ...args], { cwd: dir, encoding: 'utf8' });
+  // The CLI reports each removed entry as "  <pruner>: <key> ..." on stdout.
+  const unreported = (stdout) =>
+    expectedRemoved.filter((entry) => {
+      const [pruner, ...key] = entry.split(':');
+      return !stdout.includes(`  ${pruner}: ${key.join(':')} `);
+    });
+
+  const dry = runCli(['--dry-run']);
+  if (dry.status !== 0) failures.push(`cli --dry-run exited with ${dry.status}: ${dry.stderr}`);
+  for (const entry of unreported(dry.stdout)) failures.push(`cli --dry-run did not report ${entry}`);
+  for (const [file, content] of Object.entries(snapshot())) {
+    if (content !== before[file]) failures.push(`cli --dry-run modified ${file}`);
+  }
+
+  const write = runCli([]);
+  if (write.status !== 0) failures.push(`cli exited with ${write.status}: ${write.stderr}`);
+  for (const entry of unreported(write.stdout)) failures.push(`cli did not report ${entry}`);
+  const after = snapshot();
+  if (Object.keys(after).every((file) => after[file] === before[file])) {
+    failures.push('cli left every file unchanged');
   }
   return failures;
 }
