@@ -20,7 +20,7 @@ remove, and opens a pull request for review.
 | --- | --- |
 | `minimumReleaseAgeExclude` (pnpm) | The most recently published version that the entry covers (a package, a name pattern such as `@scope/*`, or listed versions) and that is resolved in `pnpm-lock.yaml` is at least `minimumReleaseAge` minutes old. |
 | `trustPolicyExclude` (pnpm) | The most recently published resolved version that the entry covers (same entry syntax as `minimumReleaseAgeExclude`) is at least `trustPolicyIgnoreAfter` minutes old. |
-| `overrides` (pnpm `pnpm-workspace.yaml`, npm `package.json`) | Removing the override and re-resolving the lockfile (`pnpm install --lockfile-only` / `npm install --package-lock-only`) produces a lockfile in which every resolved version of the target package still satisfies the override's range, apart from versions outside the override's selector that were already resolved before. |
+| `overrides` (pnpm `pnpm-workspace.yaml`, npm `package.json`) | Removing the override and re-resolving the lockfile (`pnpm install --lockfile-only` / `npm install --package-lock-only`) produces a lockfile in which every resolved version of the target package still satisfies the override's range, apart from versions outside the override's selector that were already resolved before, and none of them is lower than the version the override resolved it to. |
 | `onlyBuiltDependencies` (pnpm) | The package is no longer in the dependency graph, or its currently-resolved version does not declare `preinstall` / `install` / `postinstall` scripts. |
 
 Entries that the action cannot verify (e.g. the registry has no publish time,
@@ -305,11 +305,19 @@ The pruner verifies this by:
    intersects the selector, so removing `foo@<1.2.0` can let a dependency on
    `foo@>=1.0.0` jump to a later major. A key without a selector, or with one
    that is not a semver range, matches every version.
-4. Keeping that state when the entry is removable, or rolling back to the
+4. Checking that removing the override does not lower the target. An
+   override with an open-ended range (e.g. `websocket-driver: '>=0.7.5'`)
+   also lifts the target to the newest version in that range, so the natural
+   resolution (0.7.5) can satisfy the range and still be lower than the
+   version resolved with the override (0.8.3). The comparison is against the
+   highest version resolved before any override was removed that satisfies
+   the override's range; a lower version counts if it newly appears, or if no
+   resolved version reaches that one any more.
+5. Keeping that state when the entry is removable, or rolling back to the
    last accepted state otherwise.
 
-If `pnpm install` fails or any matching version violates a range, the entry
-is kept. Evaluating removals cumulatively matters when several overrides
+If `pnpm install` fails, any matching version violates a range, or the
+target would be lowered, the entry is kept. Evaluating removals cumulatively matters when several overrides
 cover the same package (e.g. `tmp@<=0.2.3` and `tmp@<0.2.6`): each one looks
 redundant while the other is in place, but removing both is not safe.
 
