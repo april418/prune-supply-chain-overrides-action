@@ -65407,7 +65407,8 @@ function overrideTargetName(key) {
 /**
  * Remove `overrides` entries whose pin is no longer load-bearing — i.e. the
  * natural resolution without the override has no version of the target that
- * violates it (see {@link violating}). Verified by running
+ * violates it (see {@link violating}) or that is lower than what the override
+ * resolved it to (see {@link lowered}). Verified by running
  * `pnpm install --lockfile-only` against a backup copy of pnpm-workspace.yaml /
  * pnpm-lock.yaml.
  *
@@ -65581,21 +65582,56 @@ async function evaluateOverride(ctx, source, overrideKey, range, alreadyRemoved,
             reason: `${targetName} is no longer pulled into the dependency graph after removing the override`,
         };
     }
-    const violators = violating(versions, overrideKey, range, baseline?.resolvedVersions.get(targetName));
-    if (violators.length === 0) {
-        const resolved = [...versions].join(', ');
-        const selector = selectorScope(overrideKey);
+    const baselineVersions = baseline?.resolvedVersions.get(targetName);
+    const violators = violating(versions, overrideKey, range, baselineVersions);
+    if (violators.length > 0) {
         return {
-            action: 'remove',
-            reason: selector
-                ? `natural resolution (${resolved}) has no version matching "${selector}" outside "${range}"`
-                : `natural resolution (${resolved}) already satisfies "${range}"`,
+            action: 'skip',
+            reason: `removing the override would resolve ${targetName} to ${violators.join(', ')} which does not satisfy "${range}"`,
         };
     }
+    const lowering = lowered(versions, range, baselineVersions);
+    if (lowering) {
+        return {
+            action: 'skip',
+            reason: `removing the override would lower ${targetName} from ${lowering.from} to ${lowering.to.join(', ')}`,
+        };
+    }
+    const resolved = [...versions].join(', ');
+    const selector = selectorScope(overrideKey);
     return {
-        action: 'skip',
-        reason: `removing the override would resolve ${targetName} to ${violators.join(', ')} which does not satisfy "${range}"`,
+        action: 'remove',
+        reason: selector
+            ? `natural resolution (${resolved}) has no version matching "${selector}" outside "${range}"`
+            : `natural resolution (${resolved}) already satisfies "${range}"`,
     };
+}
+/**
+ * Whether the natural resolution `versions` lowers the target below what the
+ * override resolved it to. An override with an open-ended range (`>=0.7.5`)
+ * also lifts the target to the newest version in that range, so a natural
+ * resolution that satisfies the range can still be a downgrade.
+ *
+ * Compared against the highest `baselineVersions` entry satisfying `range`:
+ * only those can have come from the override, so the other series in a
+ * per-series set of overrides are not compared. Lowered are the versions below
+ * it that are new since the baseline, or every version when none reaches it.
+ * Without a baseline, or when the target was not resolved before, nothing is
+ * known to be lowered.
+ */
+function lowered(versions, range, baselineVersions) {
+    if (!baselineVersions)
+        return undefined;
+    const lifted = [...baselineVersions].filter((v) => semver_default().valid(v) && semver_default().satisfies(v, range));
+    if (lifted.length === 0)
+        return undefined;
+    const from = semver_default().rsort(lifted)[0];
+    const natural = [...versions].filter((v) => semver_default().valid(v));
+    // A version that was already resolved may come from a dependency the
+    // override never applied to, so it counts only once nothing reaches `from`.
+    const reached = natural.some((v) => semver_default().gte(v, from));
+    const to = semver_default().sort(natural.filter((v) => semver_default().lt(v, from) && (!reached || !baselineVersions.has(v))));
+    return to.length > 0 ? { from, to } : undefined;
 }
 /**
  * Check removed overrides against a lockfile. Returns one message per removed

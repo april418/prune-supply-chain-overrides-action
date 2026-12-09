@@ -147,6 +147,52 @@ describe('overridesPruner', () => {
     ]);
   });
 
+  describe('with an open-ended range that lifts the target', () => {
+    // sockjs 0.3.24 declares websocket-driver@^0.7.4. With `>=0.7.5` in place
+    // it resolves to 0.8.3; without it, to 0.7.5, which still satisfies `>=0.7.5`.
+    const available = ['0.7.4', '0.7.5', '0.8.3'];
+
+    it.each([`websocket-driver: '>=0.7.5'`, `websocket-driver@<0.7.5: '>=0.7.5'`])(
+      'keeps %s when removing it would lower the resolved version',
+      async (override) => {
+        graph = { 'websocket-driver': { declared: ['^0.7.4'], available } };
+        const ctx = await setup(`overrides:\n  ${override}\n`);
+
+        const report = await overridesPruner.run(ctx);
+
+        expect(report.removed).toEqual([]);
+        expect(report.skipped).toEqual([
+          {
+            key: expect.stringMatching(/^websocket-driver/),
+            reason: 'removing the override would lower websocket-driver from 0.8.3 to 0.7.5',
+          },
+        ]);
+      },
+    );
+
+    it('keeps the override when only one of the resolved copies would be lowered', async () => {
+      // faye-websocket 0.11.4 declares `>=0.5.1`, which stays on 0.8.3 anyway.
+      graph = { 'websocket-driver': { declared: ['^0.7.4', '>=0.5.1'], available } };
+      const ctx = await setup(`overrides:\n  websocket-driver: '>=0.7.5'\n`);
+
+      const report = await overridesPruner.run(ctx);
+
+      expect(report.removed).toEqual([]);
+      expect(report.skipped[0]!.reason).toBe(
+        'removing the override would lower websocket-driver from 0.8.3 to 0.7.5',
+      );
+    });
+
+    it('removes the override once the natural resolution reaches the same version', async () => {
+      graph = { 'websocket-driver': { declared: ['^0.8.0'], available } };
+      const ctx = await setup(`overrides:\n  websocket-driver: '>=0.7.5'\n`);
+
+      const report = await overridesPruner.run(ctx);
+
+      expect(report.removed.map((e) => e.key)).toEqual(['websocket-driver']);
+    });
+  });
+
   describe('with one override per major series', () => {
     // card-data-archives pins each brace-expansion major separately.
     const SERIES = `overrides:
