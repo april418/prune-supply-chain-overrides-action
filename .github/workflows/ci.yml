@@ -41,8 +41,8 @@ jobs:
       - name: Verify dist/ is up to date
         run: |
           if [ -n "$(git status --porcelain dist)" ]; then
-            echo "dist/ is out of date. Run 'pnpm build' and commit the result."
-            git --no-pager diff dist
+            echo "::error::dist/ is out of date. Run 'pnpm build' and commit the result."
+            git --no-pager diff --stat dist
             exit 1
           fi
 
