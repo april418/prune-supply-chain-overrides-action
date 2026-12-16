@@ -137,8 +137,7 @@ async function parseLockfileFile(
       if (!importer || typeof importer !== 'object') continue;
       for (const dep of ['dependencies', 'devDependencies', 'optionalDependencies'] as const) {
         const deps = (importer as Record<string, unknown>)[dep] as
-          | Record<string, { specifier?: string; version?: string }>
-          | undefined;
+          Record<string, { specifier?: string; version?: string }> | undefined;
         if (!deps) continue;
         for (const [name, info] of Object.entries(deps)) {
           if (!info || typeof info.version !== 'string') continue;

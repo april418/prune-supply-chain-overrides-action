@@ -10,9 +10,8 @@ vi.mock('@actions/exec', () => ({
   exec: execMock,
 }));
 
-const { regenerateAndVerify, withFilesRestored, withFilesRestoredOnFailure } = await import(
-  '../src/lockfile/verify.js'
-);
+const { regenerateAndVerify, withFilesRestored, withFilesRestoredOnFailure } =
+  await import('../src/lockfile/verify.js');
 
 const reports: PrunerReport[] = [
   {

@@ -1,10 +1,7 @@
 export type PackageManager = 'pnpm' | 'npm';
 
 export type PrunerName =
-  | 'minimumReleaseAgeExclude'
-  | 'overrides'
-  | 'trustPolicyExclude'
-  | 'onlyBuiltDependencies';
+  'minimumReleaseAgeExclude' | 'overrides' | 'trustPolicyExclude' | 'onlyBuiltDependencies';
 
 export interface PrunedEntry {
   /** Field that the entry was removed from (e.g. "minimumReleaseAgeExclude", "overrides"). */
